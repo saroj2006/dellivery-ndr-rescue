@@ -109,10 +109,17 @@ class Orchestrator:
         self, awb: str, tms_api_key: Optional[str] = None
     ) -> Dict[str, Any]:
         """Fetch NDR from TMS if needed, persist, and send opening WhatsApp message."""
-        tms = self._tms_client_factory(tms_api_key)
-        ndr_event = tms.get_ndr_by_awb(awb)
+        # Track whether this conversation is backed by a real TMS key or local demo mode
+        effective_key = tms_api_key or self.settings.tms_api_key
+        has_custom_factory = self._tms_client_factory != self._default_tms_factory
+        ndr_event: Optional[Dict[str, Any]] = None
+
+        if effective_key or has_custom_factory:
+            tms = self._tms_client_factory(tms_api_key)
+            ndr_event = tms.get_ndr_by_awb(awb)
+
         if ndr_event is None:
-            # Fallback to local DB if already ingested
+            # Fallback to local DB if already ingested (e.g., seeded/local demo NDR)
             with self.db.connection() as conn:
                 row = conn.execute(
                     "SELECT raw_json FROM ndrs WHERE awb = ? ORDER BY created_at DESC LIMIT 1",
@@ -134,6 +141,7 @@ class Orchestrator:
         lang = pick_initial_language(customer.get("preferred_language"), address.get("city"))
         reason_code = ndr_event.get("reason_code", "CUSTOMER_NOT_REACHABLE")
         now = utc_now_iso()
+        key_ref = "custom" if tms_api_key else ("default" if (effective_key or has_custom_factory) else "local_demo")
 
         with self.db.connection() as conn:
             conn.execute(
@@ -153,7 +161,7 @@ class Orchestrator:
                     lang,
                     address.get("city"),
                     float(ndr_event.get("cod_amount", 0)),
-                    "custom" if tms_api_key else "default",
+                    key_ref,
                     now,
                     now,
                     now,
@@ -220,11 +228,23 @@ class Orchestrator:
         if conv.get("human_takeover"):
             return {"messages": []}
 
-        tms = self._get_tms_for_conv(conversation_id)
+        is_local_demo = conv.get("tms_api_key_ref") == "local_demo" and not self.settings.tms_api_key
+        if is_local_demo:
+            def _local_pin_check(pin: str) -> Dict[str, Any]:
+                digits = str(pin).strip()
+                valid = len(digits) == 6 and digits.isdigit() and not digits.startswith("0")
+                return {"pincode": digits, "valid": valid, "serviceable": valid and digits != "999999"}
+
+            check_pin_fn = _local_pin_check
+            tms = None
+        else:
+            tms = self._get_tms_for_conv(conversation_id)
+            check_pin_fn = tms.check_pincode
+
         result = self.agent.handle_customer_turn(
             text=text,
             conversation=conv,
-            check_pincode_fn=tms.check_pincode,
+            check_pincode_fn=check_pin_fn,
         )
 
         if result.cost_inr > 0:
@@ -243,19 +263,37 @@ class Orchestrator:
         if result.execute_action:
             action = result.execute_action["action"]
             payload = result.execute_action.get("payload") or {}
-            try:
-                self._execute_tms_write(tms, conv["awb"], conversation_id, action, payload)
-                if action == "opt_out":
-                    self.db.record_opt_out(conv["awb"])
-            except TMSError as exc:
-                write_error = str(exc)
+            if is_local_demo:
+                idem_key, _ = TMSClient.build_idempotency_key(conv["awb"], action, payload)
                 self.db.add_timeline_event(
                     awb=conv["awb"],
                     conversation_id=conversation_id,
-                    event_type="TMS_WRITE_FAILED",
-                    detail=f"{action} failed: {exc}",
-                    payload={"action": action, "status_code": exc.status_code},
+                    event_type="TMS_WRITE_SUCCEEDED",
+                    detail=f"[DEMO] {action} recorded locally (key={idem_key})",
+                    payload={
+                        "action": action,
+                        "payload": payload,
+                        "idempotency_key": idem_key,
+                        "demo_mode": True,
+                    },
                 )
+                if action == "opt_out":
+                    self.db.record_opt_out(conv["awb"])
+            else:
+                try:
+                    assert tms is not None
+                    self._execute_tms_write(tms, conv["awb"], conversation_id, action, payload)
+                    if action == "opt_out":
+                        self.db.record_opt_out(conv["awb"])
+                except TMSError as exc:
+                    write_error = str(exc)
+                    self.db.add_timeline_event(
+                        awb=conv["awb"],
+                        conversation_id=conversation_id,
+                        event_type="TMS_WRITE_FAILED",
+                        detail=f"{action} failed: {exc}",
+                        payload={"action": action, "status_code": exc.status_code},
+                    )
 
         now = utc_now_iso()
         new_state = "escalated" if write_error else result.next_state

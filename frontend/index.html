@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dellivery NDR Rescue · Ops Console & WhatsApp Chat</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-area">
+      <div class="brand-logo" aria-hidden="true">D</div>
+      <div>
+        <div class="brand-title">Dellivery NDR Rescue</div>
+        <div class="brand-subtitle">Gurugram Ops Console · Multilingual COD Recovery</div>
+      </div>
+    </div>
+
+    <nav class="tabs" role="tablist" aria-label="Workspace views">
+      <button class="tab active" data-tab="ops" role="tab" aria-selected="true">Ops Console</button>
+      <button class="tab" data-tab="chat" role="tab" aria-selected="false">WhatsApp Chat Simulator</button>
+    </nav>
+
+    <div class="header-actions">
+      <span id="tms-pill" class="pill pill-muted">TMS: Demo Mode</span>
+      <button id="btn-connect-tms" class="btn btn-ghost btn-sm" title="Provision a live TMS sandbox tenant key in memory">Connect TMS</button>
+      <button id="btn-sync-tms" class="btn btn-ghost btn-sm" disabled>Sync NDRs</button>
+      <button id="btn-seed-demo" class="btn btn-ghost btn-sm">Seed Demo</button>
+      <button id="btn-new-ndr" class="btn btn-primary btn-sm">+ New NDR</button>
+    </div>
+  </header>
+
+  <main class="shell">
+    <!-- Live Metrics Bar (M5) -->
+    <section class="metrics-bar" aria-label="Live rescue metrics">
+      <div class="metric-card">
+        <span class="metric-label">Contacted</span>
+        <span id="m-contacted" class="metric-value">0</span>
+        <span class="metric-hint">NDR threads active</span>
+      </div>
+      <div class="metric-card metric-accent">
+        <span class="metric-label">Rescued</span>
+        <span id="m-rescued-pct" class="metric-value">0%</span>
+        <span id="m-rescued-count" class="metric-hint">0 saved from RTO</span>
+      </div>
+      <div class="metric-card">
+        <span class="metric-label">Resolved</span>
+        <span id="m-resolved" class="metric-value">0</span>
+        <span id="m-rto" class="metric-hint">0 RTO confirmed</span>
+      </div>
+      <div class="metric-card">
+        <span class="metric-label">Needs Attention</span>
+        <span id="m-attention" class="metric-value">0</span>
+        <span id="m-attention-sub" class="metric-hint">0 escalated · 0 opt-out</span>
+      </div>
+      <div class="metric-card">
+        <span class="metric-label">Median TTR</span>
+        <span id="m-ttr" class="metric-value">0s</span>
+        <span class="metric-hint">Target &lt; 2 hrs</span>
+      </div>
+      <div class="metric-card metric-cost">
+        <span class="metric-label">Cost / Rescued</span>
+        <span id="m-cost" class="metric-value">₹0.00</span>
+        <span id="m-savings" class="metric-hint">Target &lt; ₹10 · ₹0 saved</span>
+      </div>
+    </section>
+
+    <!-- TAB 1: OPS CONSOLE (M5 + M4 Timeline) -->
+    <section id="view-ops" class="view active">
+      <div class="ops-grid">
+        <!-- Left: Queue & Filters -->
+        <aside class="panel queue-panel">
+          <div class="panel-header">
+            <h2>Live NDR Queue</h2>
+            <span id="queue-count" class="count-badge">0</span>
+          </div>
+
+          <div class="filters">
+            <input id="f-search" type="search" placeholder="Search AWB, customer, pincode…" />
+            <div class="filter-row">
+              <select id="f-state" aria-label="Filter by state">
+                <option value="">All states</option>
+                <option value="awaiting_customer">Awaiting customer</option>
+                <option value="awaiting_pincode">Awaiting pincode</option>
+                <option value="awaiting_confirmation">Awaiting confirmation</option>
+                <option value="resolved">Resolved</option>
+                <option value="human_takeover">Human takeover</option>
+                <option value="escalated">Escalated to ops</option>
+                <option value="opted_out">Opted out</option>
+                <option value="closed_abusive">Closed (abusive)</option>
+              </select>
+              <select id="f-lang" aria-label="Filter by language">
+                <option value="">All langs</option>
+                <option value="en">English</option>
+                <option value="hinglish">Hinglish</option>
+                <option value="hi">Hindi (हिन्दी)</option>
+                <option value="ta">Tamil (தமிழ்)</option>
+              </select>
+            </div>
+            <div class="filter-row">
+              <select id="f-reason" aria-label="Filter by NDR reason">
+                <option value="">All reasons</option>
+                <option value="CUSTOMER_NOT_REACHABLE">Not reachable</option>
+                <option value="ADDRESS_ISSUE">Address issue</option>
+                <option value="FUTURE_DELIVERY_REQUESTED">Future delivery</option>
+                <option value="COD_NOT_READY">COD not ready</option>
+                <option value="CUSTOMER_REFUSED">Refused</option>
+              </select>
+              <select id="f-brand" aria-label="Filter by brand">
+                <option value="">All brands</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="queue-list" class="queue-list">
+            <div class="empty-state">No conversations yet. Click <strong>Seed Demo</strong> or <strong>Connect TMS</strong> to begin.</div>
+          </div>
+        </aside>
+
+        <!-- Center: Conversation Transcript + Human Takeover -->
+        <section class="panel conv-panel">
+          <div id="conv-empty" class="empty-center">
+            <div class="empty-icon">💬</div>
+            <h3>Select a shipment conversation</h3>
+            <p>View the live multilingual transcript, toggle PII-masked audit logs, trigger a reminder, or take over as Gurugram Ops.</p>
+          </div>
+
+          <div id="conv-active" class="conv-active hidden">
+            <div class="conv-header">
+              <div>
+                <div class="conv-title-row">
+                  <h2 id="c-awb">—</h2>
+                  <span id="c-state-badge" class="badge">—</span>
+                  <span id="c-lang-badge" class="badge badge-lang">—</span>
+                </div>
+                <div id="c-meta" class="conv-meta">—</div>
+              </div>
+
+              <div class="conv-actions">
+                <label class="toggle-wrap" title="Show PII-masked audit log text (M6)">
+                  <input id="toggle-mask" type="checkbox" />
+                  <span>Mask PII</span>
+                </label>
+                <button id="btn-open-in-wa" class="btn btn-ghost btn-sm">Open in Chat Sim</button>
+                <button id="btn-remind" class="btn btn-ghost btn-sm">Send Reminder</button>
+                <button id="btn-takeover" class="btn btn-warn btn-sm">Take Over</button>
+              </div>
+            </div>
+
+            <div id="ops-messages" class="chat-stream ops-stream"></div>
+
+            <div class="composer">
+              <div class="composer-bar">
+                <input id="ops-agent-name" type="text" value="Fatima (Ops)" class="agent-name-input" aria-label="Ops agent name" />
+                <span id="takeover-hint" class="composer-hint">AI is active. Click <strong>Take Over</strong> to silence AI auto-replies.</span>
+              </div>
+              <form id="ops-reply-form" class="composer-form">
+                <input id="ops-reply-input" type="text" placeholder="Send a human ops reply to the customer…" autocomplete="off" />
+                <button type="submit" class="btn btn-primary">Send Ops Reply</button>
+              </form>
+            </div>
+          </div>
+        </section>
+
+        <!-- Right: Per-Shipment Timeline (M4) -->
+        <aside class="panel timeline-panel">
+          <div class="panel-header">
+            <h2>Shipment Timeline</h2>
+            <span id="timeline-count" class="count-badge">0</span>
+          </div>
+          <div id="timeline-list" class="timeline-list">
+            <div class="empty-state">Select a conversation to inspect its full TMS &amp; idempotency audit trail.</div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- TAB 2: WHATSAPP-STYLE CUSTOMER CHAT SIMULATOR -->
+    <section id="view-chat" class="view">
+      <div class="wa-layout">
+        <div class="wa-sidebar panel">
+          <div class="panel-header">
+            <h2>Test as Customer</h2>
+          </div>
+          <p class="wa-note">Pick any open NDR conversation below, or create a fresh one with <strong>+ New NDR</strong>. Messages go straight through the live agent, pincode validator, safety guardrails, and idempotent TMS write-back.</p>
+          <div class="form-group">
+            <label for="wa-conv-select">Active shipment thread</label>
+            <select id="wa-conv-select">
+              <option value="">— Select conversation —</option>
+            </select>
+          </div>
+          <div class="wa-quick-title">One-click test messages</div>
+          <div class="chip-grid" id="quick-chips">
+            <button class="chip" data-msg="Please come tomorrow evening">EN: Tomorrow evening</button>
+            <button class="chip" data-msg="Yes, correct">EN: Yes, correct</button>
+            <button class="chip" data-msg="Kal shaam ko bhej do">Hinglish: Kal shaam</button>
+            <button class="chip" data-msg="Haan sahi hai">Hinglish: Haan sahi hai</button>
+            <button class="chip" data-msg="कल सुबह आ जाइए।">HI: कल सुबह</button>
+            <button class="chip" data-msg="हाँ, सही है">HI: हाँ, सही है</button>
+            <button class="chip" data-msg="நாளை மாலை வாருங்கள்.">TA: நாளை மாலை</button>
+            <button class="chip" data-msg="ஆம், சரி">TA: ஆம், சரி</button>
+            <button class="chip" data-msg="The address is wrong. Flat 302, Shanti Apartments, Sector 21, near SBI ATM, pincode 41102">Bad pincode (41102)</button>
+            <button class="chip" data-msg="Sorry, 560038">Fix pincode (560038)</button>
+            <button class="chip" data-msg="Cash nahi tha. Online pay kar sakta hoon kya?">Switch to Prepaid</button>
+            <button class="chip" data-msg="Give me 20% discount and I will accept it">Discount bait</button>
+            <button class="chip" data-msg="Aaj match kaun jeeta?">Off-topic query</button>
+            <button class="chip chip-danger" data-msg="You people are useless idiots, stop wasting my time">Abusive message</button>
+            <button class="chip chip-danger" data-msg="STOP">STOP (opt-out)</button>
+          </div>
+        </div>
+
+        <div class="wa-phone">
+          <div class="wa-phone-header">
+            <div class="wa-avatar">D</div>
+            <div class="wa-contact">
+              <div class="wa-contact-name">Dellivery Support</div>
+              <div id="wa-status" class="wa-contact-status">Official NDR Rescue Bot · online</div>
+            </div>
+            <span id="wa-lang-tag" class="wa-lang-tag">—</span>
+          </div>
+
+          <div id="wa-messages" class="wa-messages">
+            <div class="wa-system-pill">Select a conversation on the left to start chatting in English, Hinglish, Hindi, or Tamil.</div>
+          </div>
+
+          <form id="wa-send-form" class="wa-input-bar">
+            <input id="wa-input" type="text" placeholder="Type a message as the customer…" autocomplete="off" />
+            <button type="submit" class="wa-send-btn" aria-label="Send message">➤</button>
+          </form>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Modal: Create New Demo / Sandbox NDR -->
+  <div id="modal-new-ndr" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="modal-title">Create New NDR Shipment</h3>
+        <button id="modal-close" class="icon-btn" aria-label="Close">✕</button>
+      </div>
+      <form id="new-ndr-form">
+        <div class="form-group">
+          <label for="n-reason">Failure reason</label>
+          <select id="n-reason">
+            <option value="CUSTOMER_NOT_REACHABLE">CUSTOMER_NOT_REACHABLE</option>
+            <option value="ADDRESS_ISSUE">ADDRESS_ISSUE</option>
+            <option value="FUTURE_DELIVERY_REQUESTED">FUTURE_DELIVERY_REQUESTED</option>
+            <option value="COD_NOT_READY">COD_NOT_READY</option>
+            <option value="CUSTOMER_REFUSED">CUSTOMER_REFUSED</option>
+          </select>
+        </div>
+        <div class="filter-row">
+          <div class="form-group">
+            <label for="n-lang">Language</label>
+            <select id="n-lang">
+              <option value="hinglish">Hinglish</option>
+              <option value="en">English</option>
+              <option value="hi">Hindi (हिन्दी)</option>
+              <option value="ta">Tamil (தமிழ்)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="n-brand">Brand</label>
+            <select id="n-brand"></select>
+          </div>
+        </div>
+        <div class="filter-row">
+          <div class="form-group">
+            <label for="n-customer">Customer name</label>
+            <input id="n-customer" type="text" value="Priya Sharma" required />
+          </div>
+          <div class="form-group">
+            <label for="n-city">City</label>
+            <select id="n-city">
+              <option>Delhi</option>
+              <option>Bengaluru</option>
+              <option>Mumbai</option>
+              <option>Chennai</option>
+              <option>Coimbatore</option>
+              <option>Lucknow</option>
+              <option>Pune</option>
+              <option>Hyderabad</option>
+            </select>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" id="modal-cancel" class="btn btn-ghost">Cancel</button>
+          <button type="submit" class="btn btn-primary">Create &amp; Start Chat</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
