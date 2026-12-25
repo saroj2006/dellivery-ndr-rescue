@@ -2,6 +2,7 @@
 
 AI-powered WhatsApp-style rescue agent that recovers failed cash-on-delivery (NDR) shipments in **English, Hinglish, Hindi (Devanagari), and Tamil (Tamil script)** — reducing RTO losses (₹150–₹200/shipment) while respecting legacy TMS constraints (30 rpm, random 5xx, dropped write responses) and strict legal/brand guardrails.
 
+> **Live Demo:** https://dellivery-ndr-rescue-14xo.onrender.com  
 > **Documentation:** [Discovery Note (M1)](docs/discovery.md) · [Architecture & Data Model](ARCHITECTURE.md) · [Walkthrough & Rollout Guide](docs/walkthrough.md)
 
 ---
