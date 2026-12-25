@@ -147,6 +147,22 @@ CREATE TABLE IF NOT EXISTS sync_state (
     value TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS voice_calls (
+    call_id TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL,
+    awb TEXT NOT NULL,
+    brand TEXT,
+    language TEXT NOT NULL DEFAULT 'en',
+    status TEXT NOT NULL DEFAULT 'queued', -- queued | completed | failed
+    script TEXT NOT NULL,
+    outcome TEXT, -- answered_reattempt | answered_prepaid | no_answer | customer_refused
+    cost_inr REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_voice_conv ON voice_calls(conversation_id);
+CREATE INDEX IF NOT EXISTS idx_voice_status ON voice_calls(status);
 """
 
 
@@ -281,3 +297,148 @@ class Database:
                 """,
                 (awb, phone_hash, reason, utc_now_iso()),
             )
+
+    def upsert_brand_config(
+        self,
+        *,
+        brand: str,
+        tone: str,
+        allowed_actions: List[str],
+        languages: List[str],
+        allow_prepaid_switch: bool = True,
+        max_reminders: int = 1,
+        ops_note: str = "",
+    ) -> Dict[str, Any]:
+        now = utc_now_iso()
+        with self.connection() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO brand_configs (
+                    brand, tone, allowed_actions_json, languages_json,
+                    allow_prepaid_switch, max_reminders, ops_note, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    brand,
+                    tone,
+                    json.dumps(allowed_actions),
+                    json.dumps(languages),
+                    1 if allow_prepaid_switch else 0,
+                    max(0, min(1, int(max_reminders))),
+                    ops_note,
+                    now,
+                ),
+            )
+        return {
+            "brand": brand,
+            "tone": tone,
+            "allowed_actions": allowed_actions,
+            "languages": languages,
+            "allow_prepaid_switch": bool(allow_prepaid_switch),
+            "max_reminders": max(0, min(1, int(max_reminders))),
+            "ops_note": ops_note,
+            "updated_at": now,
+        }
+
+    def get_brand_config_record(self, brand: str) -> Optional[Dict[str, Any]]:
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM brand_configs WHERE brand = ?", (brand,)
+            ).fetchone()
+        if not row:
+            return None
+        return {
+            "brand": row["brand"],
+            "tone": row["tone"],
+            "allowed_actions": json.loads(row["allowed_actions_json"] or "[]"),
+            "languages": json.loads(row["languages_json"] or "[]"),
+            "allow_prepaid_switch": bool(row["allow_prepaid_switch"]),
+            "max_reminders": int(row["max_reminders"]),
+            "ops_note": row["ops_note"] or "",
+            "updated_at": row["updated_at"],
+        }
+
+    def list_brand_config_records(self) -> Dict[str, Dict[str, Any]]:
+        with self.connection() as conn:
+            rows = conn.execute("SELECT * FROM brand_configs").fetchall()
+        out: Dict[str, Dict[str, Any]] = {}
+        for row in rows:
+            out[row["brand"]] = {
+                "brand": row["brand"],
+                "tone": row["tone"],
+                "allowed_actions": json.loads(row["allowed_actions_json"] or "[]"),
+                "languages": json.loads(row["languages_json"] or "[]"),
+                "allow_prepaid_switch": bool(row["allow_prepaid_switch"]),
+                "max_reminders": int(row["max_reminders"]),
+                "ops_note": row["ops_note"] or "",
+                "updated_at": row["updated_at"],
+            }
+        return out
+
+    def queue_voice_call(
+        self,
+        *,
+        call_id: str,
+        conversation_id: str,
+        awb: str,
+        brand: Optional[str],
+        language: str,
+        script: str,
+    ) -> Dict[str, Any]:
+        now = utc_now_iso()
+        with self.connection() as conn:
+            existing = conn.execute(
+                "SELECT * FROM voice_calls WHERE conversation_id = ? AND status = 'queued'",
+                (conversation_id,),
+            ).fetchone()
+            if existing:
+                return dict(existing)
+            conn.execute(
+                """
+                INSERT INTO voice_calls (
+                    call_id, conversation_id, awb, brand, language,
+                    status, script, outcome, cost_inr, created_at, completed_at
+                ) VALUES (?, ?, ?, ?, ?, 'queued', ?, NULL, 0, ?, NULL)
+                """,
+                (call_id, conversation_id, awb, brand, language, script, now),
+            )
+            row = conn.execute(
+                "SELECT * FROM voice_calls WHERE call_id = ?", (call_id,)
+            ).fetchone()
+        return dict(row)
+
+    def list_voice_calls(self, status: Optional[str] = None) -> List[Dict[str, Any]]:
+        with self.connection() as conn:
+            if status:
+                rows = conn.execute(
+                    "SELECT * FROM voice_calls WHERE status = ? ORDER BY created_at DESC",
+                    (status,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM voice_calls ORDER BY created_at DESC"
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def complete_voice_call(
+        self, call_id: str, outcome: str, cost_inr: float = 1.8
+    ) -> Optional[Dict[str, Any]]:
+        now = utc_now_iso()
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM voice_calls WHERE call_id = ?", (call_id,)
+            ).fetchone()
+            if not row:
+                return None
+            conn.execute(
+                """
+                UPDATE voice_calls
+                SET status = 'completed', outcome = ?, cost_inr = ?, completed_at = ?
+                WHERE call_id = ?
+                """,
+                (outcome, cost_inr, now, call_id),
+            )
+            updated = conn.execute(
+                "SELECT * FROM voice_calls WHERE call_id = ?", (call_id,)
+            ).fetchone()
+        return dict(updated)

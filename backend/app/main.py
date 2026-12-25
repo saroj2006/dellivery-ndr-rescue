@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import statistics
 import uuid
 from datetime import datetime
@@ -118,6 +119,19 @@ class DemoCreateNdrRequest(BaseModel):
 class ConnectSandboxRequest(BaseModel):
     name: str = "dellivery-ops-console"
     api_key: Optional[str] = None
+
+
+class BrandConfigUpdateRequest(BaseModel):
+    tone: str = "friendly"
+    allowed_actions: List[str] = ["reattempt", "address_update", "prepaid", "rto"]
+    languages: List[str] = ["en", "hinglish", "hi", "ta"]
+    allow_prepaid_switch: bool = True
+    max_reminders: int = 1
+    ops_note: str = ""
+
+
+class VoiceSimulateRequest(BaseModel):
+    outcome: str = "answered_reattempt"
 
 
 def _parse_iso(ts: Optional[str]) -> Optional[datetime]:
@@ -433,30 +447,94 @@ def create_app(
 
     @app.get("/api/pincodes/{pincode}")
     def check_pincode(pincode: str) -> Dict[str, Any]:
-        if not cfg.tms_api_key:
-            raise HTTPException(status_code=400, detail="TMS_API_KEY is not configured")
-        tms = orchestrator._tms_client_factory(cfg.tms_api_key)
-        try:
-            return tms.check_pincode(pincode)
-        except TMSError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        pin = str(pincode).strip()
+        if cfg.tms_api_key:
+            tms = orchestrator._tms_client_factory(cfg.tms_api_key)
+            try:
+                data = tms.check_pincode(pin)
+                return {**data, "source": "tms_live"}
+            except TMSError as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
+        valid = len(pin) == 6 and pin.isdigit() and not pin.startswith("0")
+        return {
+            "pincode": pin,
+            "valid": valid,
+            "serviceable": valid and pin != "999999",
+            "source": "local_format_only",
+        }
 
     @app.get("/api/brands")
     def list_brands() -> Dict[str, Any]:
-        return {
-            "brands": [
-                {
-                    "brand": b.brand,
-                    "tone": b.tone,
-                    "allowed_actions": b.allowed_actions,
-                    "languages": b.languages,
-                    "allow_prepaid_switch": b.allow_prepaid_switch,
-                    "max_reminders": b.max_reminders,
-                    "ops_note": b.ops_note,
-                }
-                for b in DEFAULT_BRAND_CONFIGS.values()
-            ]
-        }
+        overrides = database.list_brand_config_records()
+        items: List[Dict[str, Any]] = []
+        for brand_name, b in DEFAULT_BRAND_CONFIGS.items():
+            ov = overrides.get(brand_name)
+            if ov:
+                items.append({**ov, "customized": True})
+            else:
+                items.append(
+                    {
+                        "brand": b.brand,
+                        "tone": b.tone,
+                        "allowed_actions": list(b.allowed_actions),
+                        "languages": list(b.languages),
+                        "allow_prepaid_switch": b.allow_prepaid_switch,
+                        "max_reminders": b.max_reminders,
+                        "ops_note": b.ops_note,
+                        "customized": False,
+                    }
+                )
+        for brand_name, ov in overrides.items():
+            if brand_name not in DEFAULT_BRAND_CONFIGS:
+                items.append({**ov, "customized": True})
+        return {"brands": items}
+
+    @app.put("/api/brands/{brand}")
+    def update_brand(brand: str, req: BrandConfigUpdateRequest) -> Dict[str, Any]:
+        valid_tones = {"friendly", "concise", "formal", "warm"}
+        if req.tone not in valid_tones:
+            raise HTTPException(status_code=400, detail=f"tone must be one of {sorted(valid_tones)}")
+        saved = database.upsert_brand_config(
+            brand=brand,
+            tone=req.tone,
+            allowed_actions=req.allowed_actions,
+            languages=req.languages,
+            allow_prepaid_switch=req.allow_prepaid_switch,
+            max_reminders=req.max_reminders,
+            ops_note=req.ops_note,
+        )
+        return {**saved, "customized": True}
+
+    @app.get("/api/eval/report")
+    def eval_report() -> Dict[str, Any]:
+        report_path = Path(__file__).resolve().parents[1] / "eval" / "latest_report.json"
+        if not report_path.exists():
+            raise HTTPException(status_code=404, detail="Eval report not found; run eval/run_eval.py first")
+        return json.loads(report_path.read_text(encoding="utf-8"))
+
+    # ── Bonus: Outbound voice-call escalation queue ───────────────────────────
+
+    @app.get("/api/voice-calls")
+    def list_voice_calls(status: Optional[str] = None) -> Dict[str, Any]:
+        items = database.list_voice_calls(status=status)
+        return {"items": items, "count": len(items)}
+
+    @app.post("/api/conversations/{conversation_id}/voice-call")
+    def queue_voice_call(conversation_id: str) -> Dict[str, Any]:
+        try:
+            return orchestrator.queue_voice_escalation(conversation_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/voice-calls/{call_id}/simulate")
+    def simulate_voice_call(call_id: str, req: VoiceSimulateRequest) -> Dict[str, Any]:
+        allowed = {"answered_reattempt", "answered_prepaid", "no_answer", "customer_refused"}
+        if req.outcome not in allowed:
+            raise HTTPException(status_code=400, detail=f"outcome must be one of {sorted(allowed)}")
+        try:
+            return orchestrator.complete_voice_escalation(call_id, outcome=req.outcome)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.get("/api/metrics")
     def metrics() -> Dict[str, Any]:
@@ -500,6 +578,7 @@ def create_app(
             "total_cost_inr": round(float(total_cost), 2),
             "cost_per_rescued_inr": round(cost_per_rescued, 2),
             "estimated_rto_savings_inr": rescued * 175,
+            "voice_calls_queued": len(database.list_voice_calls(status="queued")),
         }
 
     return app

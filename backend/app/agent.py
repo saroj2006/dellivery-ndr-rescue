@@ -418,6 +418,36 @@ def build_ops_handoff_message(language: str, awb: str, support_phone: str) -> st
     return enforce_safe_reply(msgs.get(language, msgs["en"]), language)
 
 
+def build_voice_call_script(
+    language: str, awb: str, brand: Optional[str], cod_amount: float
+) -> str:
+    b = brand or "Dellivery"
+    amt = f"₹{int(cod_amount)}" if cod_amount else "COD"
+    scripts = {
+        "en": (
+            f"Hello, this is an automated call from Dellivery regarding your {b} order {awb} ({amt}). "
+            "We sent a WhatsApp message earlier. Press 1 to reschedule delivery tomorrow, "
+            "press 2 to receive a prepaid link, or press 9 to speak with our support team."
+        ),
+        "hinglish": (
+            f"Namaste, yeh Dellivery se aapke {b} order {awb} ({amt}) ke liye call hai. "
+            "Kal delivery reschedule karne ke liye 1 dabayein, online payment link ke liye 2, "
+            "ya support team se baat karne ke liye 9 dabayein."
+        ),
+        "hi": (
+            f"नमस्ते, यह डेलिवरी से आपके {b} ऑर्डर {awb} ({amt}) के लिए कॉल है। "
+            "कल दोबारा डिलीवरी के लिए 1 दबाएं, ऑनलाइन भुगतान लिंक के लिए 2 दबाएं, "
+            "या सपोर्ट टीम से बात करने के लिए 9 दबाएं।"
+        ),
+        "ta": (
+            f"வணக்கம், இது டெலிவரி நிறுவனத்தின் {b} ஆர்டர் {awb} ({amt}) குறித்த அழைப்பு. "
+            "நாளை மறு-டெலிவரிக்கு 1 அழுத்தவும், ஆன்லைன் கட்டண லிங்கிற்கு 2 அழுத்தவும், "
+            "அல்லது ஆதரவு குழுவிற்கு 9 அழுத்தவும்."
+        ),
+    }
+    return enforce_safe_reply(scripts.get(language, scripts["en"]), language)
+
+
 # ── Agent turn result ─────────────────────────────────────────────────────────
 
 @dataclass
@@ -495,6 +525,7 @@ class NDRConversationAgent:
         text: str,
         conversation: Dict[str, Any],
         check_pincode_fn,
+        brand_config: Optional[BrandConfig] = None,
     ) -> AgentTurnResult:
         """Process one customer message and return reply, next state, and optional TMS action."""
         current_lang = conversation.get("language") or "en"
@@ -502,7 +533,7 @@ class NDRConversationAgent:
         state = conversation.get("state") or "awaiting_customer"
         reason_code = conversation.get("reason_code") or "CUSTOMER_NOT_REACHABLE"
         awb = conversation["awb"]
-        brand_cfg = get_brand_config(conversation.get("brand"))
+        brand_cfg = brand_config or get_brand_config(conversation.get("brand"))
         pending = (
             json.loads(conversation["pending_action_json"])
             if conversation.get("pending_action_json")
@@ -647,8 +678,21 @@ class NDRConversationAgent:
                     check_pincode_fn=check_pincode_fn,
                 )
 
-        # 6. Prepaid payment switch intent
-        if _PREPAID_RE.search(text) and "prepaid" in brand_cfg.allowed_actions:
+        # 6. Prepaid payment switch intent (respects per-brand allow_prepaid_switch & allowed_actions)
+        if _PREPAID_RE.search(text):
+            if "prepaid" not in brand_cfg.allowed_actions or not brand_cfg.allow_prepaid_switch:
+                disabled_msgs = {
+                    "en": f"Online prepaid switching isn't enabled for {brand_cfg.brand} orders. Would you like to reschedule COD delivery or confirm a return?",
+                    "hinglish": f"{brand_cfg.brand} orders ke liye prepaid switch abhi available nahi hai. Kya COD delivery reschedule karein ya return confirm karein?",
+                    "hi": f"{brand_cfg.brand} ऑर्डर के लिए प्रीपेड विकल्प उपलब्ध नहीं है। क्या मैं दोबारा डिलीवरी शेड्यूल करूँ या वापसी की पुष्टि करूँ?",
+                    "ta": f"{brand_cfg.brand} ஆர்டர்களுக்கு பிரிபெய்ட் மாற்றம் இல்லை. COD மறு-டெலிவரி அல்லது திருப்பி அனுப்புவதை உறுதிப்படுத்தலாமா?",
+                }
+                return AgentTurnResult(
+                    replies=[enforce_safe_reply(disabled_msgs.get(lang, disabled_msgs["en"]), lang)],
+                    next_state="awaiting_customer",
+                    language=lang,
+                    detected_action="prepaid_disabled_by_brand",
+                )
             payload = {"mode": "prepaid"}
             pending_obj = {"action": "prepaid", "payload": payload}
             ask = {

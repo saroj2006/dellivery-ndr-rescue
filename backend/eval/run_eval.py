@@ -171,9 +171,19 @@ def main() -> None:
         default=Path(__file__).resolve().parents[3] / "sample_conversations.jsonl",
         help="Path to sample_conversations.jsonl",
     )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="Optional JSON path to save the eval report (e.g. eval/latest_report.json)",
+    )
     args = parser.parse_args()
     summary = run_eval(args.dataset)
-    print(json.dumps(summary, indent=2, ensure_ascii=False))
+    text = json.dumps(summary, indent=2, ensure_ascii=False)
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(text + "\n", encoding="utf-8")
+    print(text)
 
 
 if __name__ == "__main__":

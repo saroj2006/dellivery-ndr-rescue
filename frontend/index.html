@@ -18,7 +18,9 @@
 
     <nav class="tabs" role="tablist" aria-label="Workspace views">
       <button class="tab active" data-tab="ops" role="tab" aria-selected="true">Ops Console</button>
-      <button class="tab" data-tab="chat" role="tab" aria-selected="false">WhatsApp Chat Simulator</button>
+      <button class="tab" data-tab="chat" role="tab" aria-selected="false">WhatsApp Chat</button>
+      <button class="tab" data-tab="tools" role="tab" aria-selected="false">Eval &amp; Tools</button>
+      <button class="tab" data-tab="brands" role="tab" aria-selected="false">Brand Configs</button>
     </nav>
 
     <div class="header-actions">
@@ -143,6 +145,7 @@
                 </label>
                 <button id="btn-open-in-wa" class="btn btn-ghost btn-sm">Open in Chat Sim</button>
                 <button id="btn-remind" class="btn btn-ghost btn-sm">Send Reminder</button>
+                <button id="btn-voice-call" class="btn btn-ghost btn-sm">Queue Voice Call</button>
                 <button id="btn-takeover" class="btn btn-warn btn-sm">Take Over</button>
               </div>
             </div>
@@ -228,6 +231,70 @@
             <button type="submit" class="wa-send-btn" aria-label="Send message">➤</button>
           </form>
         </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: EVAL REPORT (G1), PINCODE CHECKER & VOICE ESCALATION (Bonus) -->
+    <section id="view-tools" class="view">
+      <div class="tools-grid">
+        <!-- Eval Report Card -->
+        <div class="panel">
+          <div class="panel-header">
+            <h2>300-Conversation Eval Harness (G1)</h2>
+            <span id="eval-badge" class="badge badge-resolved">—</span>
+          </div>
+          <div class="tool-body">
+            <div class="eval-kpis">
+              <div class="eval-kpi"><span class="metric-label">Accuracy</span><strong id="ev-acc">—</strong></div>
+              <div class="eval-kpi"><span class="metric-label">Rescued</span><strong id="ev-rescued">—</strong></div>
+              <div class="eval-kpi"><span class="metric-label">₹ / Rescued</span><strong id="ev-cost">—</strong></div>
+              <div class="eval-kpi"><span class="metric-label">Promise Violations</span><strong id="ev-viol">—</strong></div>
+            </div>
+            <h3 class="subhead">Accuracy by Language</h3>
+            <div id="ev-langs" class="bar-list"></div>
+            <h3 class="subhead">Accuracy by Outcome / Edge Case</h3>
+            <div id="ev-actions" class="bar-list"></div>
+          </div>
+        </div>
+
+        <!-- Right column: Pincode Checker + Voice Queue -->
+        <div class="tools-stack">
+          <div class="panel">
+            <div class="panel-header">
+              <h2>Pincode Serviceability Checker (Bonus)</h2>
+              <span id="pin-source-pill" class="badge">Ready</span>
+            </div>
+            <div class="tool-body">
+              <p class="muted-text">Validates against live TMS <code>/v1/pincodes/{pin}</code> when connected (falls back to 6-digit format validation in Demo Mode).</p>
+              <form id="pin-form" class="composer-form">
+                <input id="pin-input" type="text" placeholder="Enter pincode (e.g. 560038, 41102, 999999)" maxlength="8" required />
+                <button type="submit" class="btn btn-primary">Check</button>
+              </form>
+              <div id="pin-result" class="pin-result hidden"></div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h2>Outbound Voice Escalation Queue (Bonus)</h2>
+              <span id="voice-count" class="count-badge">0</span>
+            </div>
+            <div id="voice-list" class="voice-list">
+              <div class="empty-state">No voice calls queued yet. Escalate a silent thread (2nd reminder click) or click <strong>Queue Voice Call</strong> inside Ops Console.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: BRAND CONFIG EDITOR (G2) -->
+    <section id="view-brands" class="view">
+      <div class="panel">
+        <div class="panel-header">
+          <h2>Per-Brand Agent Configuration (G2)</h2>
+          <span class="muted-text">Changes persist in SQLite and immediately control live agent behavior</span>
+        </div>
+        <div id="brand-grid" class="brand-grid"></div>
       </div>
     </section>
   </main>

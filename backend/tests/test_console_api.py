@@ -20,7 +20,9 @@ def test_root_serves_ops_console_ui():
     r = client.get("/")
     assert r.status_code == 200
     assert "Dellivery NDR Rescue" in r.text
-    assert "WhatsApp Chat Simulator" in r.text
+    assert "WhatsApp Chat" in r.text
+    assert "Brand Configs" in r.text
+    assert "Eval &amp; Tools" in r.text
 
     css = client.get("/static/styles.css")
     js = client.get("/static/app.js")

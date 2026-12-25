@@ -11,9 +11,10 @@ from .agent import (
     build_opening_message,
     build_ops_handoff_message,
     build_reminder_message,
+    build_voice_call_script,
     pick_initial_language,
 )
-from .config import Settings
+from .config import BrandConfig, Settings, get_brand_config
 from .db import Database, utc_now_iso
 from .poller import ingest_ndr_event
 from .safety import mask_pii
@@ -42,6 +43,23 @@ class Orchestrator:
             rate_limit_per_min=self.settings.tms_rate_limit_per_min,
             max_retries=self.settings.tms_max_retries,
             timeout_seconds=self.settings.tms_timeout_seconds,
+        )
+
+    def resolve_brand_config(self, brand: Optional[str]) -> BrandConfig:
+        base = get_brand_config(brand)
+        if not brand:
+            return base
+        override = self.db.get_brand_config_record(brand)
+        if not override:
+            return base
+        return BrandConfig(
+            brand=override["brand"],
+            tone=override["tone"],
+            allowed_actions=override["allowed_actions"],
+            languages=override["languages"],
+            allow_prepaid_switch=override["allow_prepaid_switch"],
+            max_reminders=override["max_reminders"],
+            ops_note=override["ops_note"],
         )
 
     def _get_tms_for_conv(
@@ -241,10 +259,12 @@ class Orchestrator:
             tms = self._get_tms_for_conv(conversation_id)
             check_pin_fn = tms.check_pincode
 
+        brand_cfg = self.resolve_brand_config(conv.get("brand"))
         result = self.agent.handle_customer_turn(
             text=text,
             conversation=conv,
             check_pincode_fn=check_pin_fn,
+            brand_config=brand_cfg,
         )
 
         if result.cost_inr > 0:
@@ -452,7 +472,7 @@ class Orchestrator:
             )
             return {"status": "reminded", "messages": [{"text": msg}]}
 
-        # Already reminded once → escalate to ops desk (no spam!)
+        # Already reminded once → escalate to ops desk + queue outbound voice call (no WhatsApp spam!)
         handoff = build_ops_handoff_message(lang, conv["awb"], self.settings.ops_support_phone)
         self._save_message(conversation_id, "system", handoff, language=lang, metadata={"kind": "ops_handoff"})
         with self.db.connection() as conn:
@@ -460,13 +480,75 @@ class Orchestrator:
                 "UPDATE conversations SET state='escalated', updated_at=? WHERE conversation_id=?",
                 (utc_now_iso(), conversation_id),
             )
+        voice_call = self.queue_voice_escalation(conversation_id)
         self.db.add_timeline_event(
             awb=conv["awb"],
             conversation_id=conversation_id,
             event_type="ESCALATED_TO_OPS",
-            detail="No reply after 1 reminder; queued for ops desk / outbound voice follow-up.",
+            detail=f"No reply after 1 reminder; queued for ops desk & outbound voice call ({voice_call['call_id']}).",
+            payload={"voice_call_id": voice_call["call_id"]},
         )
-        return {"status": "escalated", "messages": [{"text": handoff}]}
+        return {"status": "escalated", "voice_call": voice_call, "messages": [{"text": handoff}]}
+
+    def queue_voice_escalation(self, conversation_id: str) -> Dict[str, Any]:
+        conv = self.get_conversation(conversation_id)
+        if not conv:
+            raise KeyError(f"Conversation {conversation_id} not found")
+        lang = conv.get("language") or "en"
+        script = build_voice_call_script(
+            lang, conv["awb"], conv.get("brand"), float(conv.get("cod_amount", 0))
+        )
+        call_id = f"vc_{uuid.uuid4().hex[:10]}"
+        call = self.db.queue_voice_call(
+            call_id=call_id,
+            conversation_id=conversation_id,
+            awb=conv["awb"],
+            brand=conv.get("brand"),
+            language=lang,
+            script=script,
+        )
+        self.db.add_timeline_event(
+            awb=conv["awb"],
+            conversation_id=conversation_id,
+            event_type="VOICE_CALL_QUEUED",
+            detail=f"Outbound voice call {call['call_id']} queued ({lang}).",
+            payload={"call_id": call["call_id"], "language": lang},
+        )
+        return call
+
+    def complete_voice_escalation(
+        self, call_id: str, outcome: str = "answered_reattempt"
+    ) -> Dict[str, Any]:
+        cost_inr = 1.80 if outcome != "no_answer" else 0.35
+        updated = self.db.complete_voice_call(call_id, outcome=outcome, cost_inr=cost_inr)
+        if not updated:
+            raise KeyError(f"Voice call {call_id} not found")
+        self.db.log_cost(
+            channel="voice",
+            cost_inr=cost_inr,
+            conversation_id=updated["conversation_id"],
+            awb=updated["awb"],
+            provider="voice_simulator",
+        )
+        self.db.add_timeline_event(
+            awb=updated["awb"],
+            conversation_id=updated["conversation_id"],
+            event_type="VOICE_CALL_COMPLETED",
+            detail=f"Outbound voice call {call_id} completed (outcome={outcome}, cost=₹{cost_inr:.2f}).",
+            payload={"call_id": call_id, "outcome": outcome, "cost_inr": cost_inr},
+        )
+        if outcome in {"answered_reattempt", "answered_prepaid"}:
+            with self.db.connection() as conn:
+                conn.execute(
+                    "UPDATE conversations SET state='resolved', outcome_action=?, resolved_at=?, updated_at=? WHERE conversation_id=?",
+                    (
+                        "reattempt" if outcome == "answered_reattempt" else "prepaid",
+                        utc_now_iso(),
+                        utc_now_iso(),
+                        updated["conversation_id"],
+                    ),
+                )
+        return updated
 
     def set_human_takeover(
         self, conversation_id: str, enabled: bool, agent_name: str = "Gurugram Ops"

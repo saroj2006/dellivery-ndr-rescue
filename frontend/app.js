@@ -71,9 +71,16 @@ document.querySelectorAll(".tab").forEach((btn) => {
     });
     $("view-ops").classList.toggle("active", target === "ops");
     $("view-chat").classList.toggle("active", target === "chat");
+    $("view-tools").classList.toggle("active", target === "tools");
+    $("view-brands").classList.toggle("active", target === "brands");
     if (target === "chat" && state.selectedId) {
       $("wa-conv-select").value = state.selectedId;
       renderWhatsAppView();
+    } else if (target === "tools") {
+      loadEvalReport();
+      loadVoiceCalls();
+    } else if (target === "brands") {
+      renderBrandConfigs();
     }
   });
 });
@@ -360,11 +367,194 @@ $("btn-remind").addEventListener("click", async () => {
     res.status === "reminded"
       ? "Single reminder sent (max 1 enforced)"
       : res.status === "escalated"
-      ? "Escalated to Gurugram Ops desk"
+      ? "Escalated to Gurugram Ops & queued outbound voice call"
       : `No reminder sent (state: ${res.status})`
   );
   await refreshAll();
+  loadVoiceCalls();
 });
+
+$("btn-voice-call").addEventListener("click", async () => {
+  if (!state.selectedConv) return;
+  const call = await api(`/api/conversations/${state.selectedId}/voice-call`, { method: "POST" });
+  showToast(`Queued outbound voice call (${call.call_id})`);
+  await refreshAll();
+  loadVoiceCalls();
+});
+
+// ── Eval Report, Pincode Checker & Voice Queue (Day 4) ────────────────────────
+
+function parseBarPct(str) {
+  const m = String(str || "").match(/\(([\d.]+)%\)/);
+  return m ? Number(m[1]) : 0;
+}
+
+async function loadEvalReport() {
+  try {
+    const r = await api("/api/eval/report");
+    $("eval-badge").textContent = `${r.passed}/${r.total} passed`;
+    $("ev-acc").textContent = `${r.accuracy_pct}%`;
+    $("ev-rescued").textContent = r.rescued;
+    $("ev-cost").textContent = `₹${Number(r.cost_per_rescued_inr).toFixed(2)}`;
+    $("ev-viol").textContent = r.promise_violations;
+
+    $("ev-langs").innerHTML = Object.entries(r.by_language || {})
+      .map(([k, v]) => {
+        const pct = parseBarPct(v);
+        return `<div class="bar-row"><span class="bar-label">${esc(k.toUpperCase())}</span><div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div><span class="bar-val">${esc(v)}</span></div>`;
+      })
+      .join("");
+    $("ev-actions").innerHTML = Object.entries(r.by_action || {})
+      .map(([k, v]) => {
+        const pct = parseBarPct(v);
+        return `<div class="bar-row"><span class="bar-label">${esc(k)}</span><div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div><span class="bar-val">${esc(v)}</span></div>`;
+      })
+      .join("");
+  } catch (err) {
+    $("eval-badge").textContent = "Not run";
+    $("ev-langs").innerHTML = `<div class="empty-state">${esc(err.message)}</div>`;
+  }
+}
+
+$("pin-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const pin = $("pin-input").value.trim();
+  const box = $("pin-result");
+  const pill = $("pin-source-pill");
+  try {
+    const res = await api(`/api/pincodes/${encodeURIComponent(pin)}`);
+    pill.textContent = res.source === "tms_live" ? "TMS Live" : "Demo Format";
+    box.classList.remove("hidden", "pin-ok", "pin-bad");
+    if (res.valid && res.serviceable) {
+      box.classList.add("pin-ok");
+      box.textContent = `✅ Pincode ${res.pincode} is valid & serviceable (${res.source}).`;
+    } else if (!res.valid) {
+      box.classList.add("pin-bad");
+      box.textContent = `❌ Pincode ${res.pincode} is invalid — must be 6 digits (${res.source}).`;
+    } else {
+      box.classList.add("pin-bad");
+      box.textContent = `⚠️ Pincode ${res.pincode} is valid format, but NOT serviceable (${res.source}).`;
+    }
+  } catch (err) {
+    box.classList.remove("hidden", "pin-ok");
+    box.classList.add("pin-bad");
+    box.textContent = `Error: ${err.message}`;
+  }
+});
+
+async function loadVoiceCalls() {
+  const data = await api("/api/voice-calls");
+  const items = data.items || [];
+  $("voice-count").textContent = items.length;
+  const list = $("voice-list");
+  if (!items.length) {
+    list.innerHTML = `<div class="empty-state">No voice calls queued yet. Escalate a silent thread (2nd reminder click) or click <strong>Queue Voice Call</strong> inside Ops Console.</div>`;
+    return;
+  }
+  list.innerHTML = items
+    .map((vc) => {
+      const done = vc.status === "completed";
+      return `
+        <div class="voice-card">
+          <div class="voice-top">
+            <strong>${esc(vc.awb)} · ${esc(vc.brand || "Dellivery")}</strong>
+            <span class="badge ${done ? "badge-resolved" : "badge-escalated"}">${esc(vc.status)}${vc.outcome ? ` · ${esc(vc.outcome)}` : ""}</span>
+          </div>
+          <div class="muted-text">Call ID: ${esc(vc.call_id)} · Lang: ${esc((vc.language || "en").toUpperCase())}${done ? ` · Cost: ₹${Number(vc.cost_inr).toFixed(2)}` : ""}</div>
+          <div class="voice-script">${esc(vc.script)}</div>
+          ${
+            done
+              ? ""
+              : `<div class="voice-actions">
+                  <button class="btn btn-primary btn-sm" data-vc="${esc(vc.call_id)}" data-out="answered_reattempt">Simulate: Re-attempt</button>
+                  <button class="btn btn-ghost btn-sm" data-vc="${esc(vc.call_id)}" data-out="answered_prepaid">Simulate: Prepaid</button>
+                  <button class="btn btn-warn btn-sm" data-vc="${esc(vc.call_id)}" data-out="no_answer">Simulate: No Answer</button>
+                </div>`
+          }
+        </div>
+      `;
+    })
+    .join("");
+  list.querySelectorAll("button[data-vc]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await api(`/api/voice-calls/${btn.dataset.vc}/simulate`, {
+        method: "POST",
+        body: JSON.stringify({ outcome: btn.dataset.out }),
+      });
+      showToast(`Simulated call outcome: ${btn.dataset.out}`);
+      await loadVoiceCalls();
+      await refreshAll();
+    });
+  });
+}
+
+// ── Per-Brand Config Editor (G2) ──────────────────────────────────────────────
+
+function renderBrandConfigs() {
+  const grid = $("brand-grid");
+  const allActions = ["reattempt", "address_update", "prepaid", "rto"];
+  const allLangs = ["en", "hinglish", "hi", "ta"];
+  grid.innerHTML = (state.brands || [])
+    .map((b) => {
+      const id = esc(b.brand.replace(/[^a-zA-Z0-9]/g, "_"));
+      return `
+        <form class="brand-card" data-brand="${esc(b.brand)}">
+          <div class="brand-card-top">
+            <h3>${esc(b.brand)}</h3>
+            <span class="badge ${b.customized ? "badge-resolved" : ""}">${b.customized ? "customized" : "default"}</span>
+          </div>
+          <div class="form-group">
+            <label for="tone-${id}">Tone</label>
+            <select id="tone-${id}" name="tone">
+              ${["friendly", "concise", "warm", "formal"].map((t) => `<option value="${t}" ${b.tone === t ? "selected" : ""}>${t}</option>`).join("")}
+            </select>
+          </div>
+          <div>
+            <div class="form-group"><label>Allowed actions</label></div>
+            <div class="check-row">
+              ${allActions.map((a) => `<label><input type="checkbox" name="action" value="${a}" ${(b.allowed_actions || []).includes(a) ? "checked" : ""} /> ${a}</label>`).join("")}
+            </div>
+          </div>
+          <div>
+            <div class="form-group"><label>Languages</label></div>
+            <div class="check-row">
+              ${allLangs.map((l) => `<label><input type="checkbox" name="lang" value="${l}" ${(b.languages || []).includes(l) ? "checked" : ""} /> ${l}</label>`).join("")}
+            </div>
+          </div>
+          <label class="toggle-wrap">
+            <input type="checkbox" name="allow_prepaid_switch" ${b.allow_prepaid_switch ? "checked" : ""} />
+            <span>Allow prepaid link switch</span>
+          </label>
+          <input type="text" name="ops_note" value="${esc(b.ops_note || "")}" placeholder="Ops note…" />
+          <button type="submit" class="btn btn-primary btn-sm">Save Config</button>
+        </form>
+      `;
+    })
+    .join("");
+
+  grid.querySelectorAll("form.brand-card").forEach((form) => {
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const brand = form.dataset.brand;
+      const allowed_actions = [...form.querySelectorAll('input[name="action"]:checked')].map((i) => i.value);
+      const languages = [...form.querySelectorAll('input[name="lang"]:checked')].map((i) => i.value);
+      await api(`/api/brands/${encodeURIComponent(brand)}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          tone: form.tone.value,
+          allowed_actions,
+          languages,
+          allow_prepaid_switch: form.allow_prepaid_switch.checked,
+          max_reminders: 1,
+          ops_note: form.ops_note.value.trim(),
+        }),
+      });
+      showToast(`Saved config for ${brand}`);
+      await loadBrands();
+      renderBrandConfigs();
+    });
+  });
+}
 
 $("ops-reply-form").addEventListener("submit", async (e) => {
   e.preventDefault();
