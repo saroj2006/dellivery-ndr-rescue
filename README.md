@@ -1,10 +1,12 @@
 # Dellivery NDR Rescue
 
-AI-powered WhatsApp-style rescue agent that recovers failed cash-on-delivery (NDR) shipments in **English, Hinglish, Hindi (Devanagari), and Tamil (Tamil script)** — reducing RTO losses (₹150–₹200/shipment) while respecting legacy TMS constraints and strict legal/brand guardrails.
+AI-powered WhatsApp-style rescue agent that recovers failed cash-on-delivery (NDR) shipments in **English, Hinglish, Hindi (Devanagari), and Tamil (Tamil script)** — reducing RTO losses (₹150–₹200/shipment) while respecting legacy TMS constraints (30 rpm, random 5xx, dropped write responses) and strict legal/brand guardrails.
 
-> **Docs:** [Discovery Note (M1)](docs/discovery.md) · [Walkthrough & Rollout Guide](docs/walkthrough.md)
+> **Documentation:** [Discovery Note (M1)](docs/discovery.md) · [Architecture & Data Model](ARCHITECTURE.md) · [Walkthrough & Rollout Guide](docs/walkthrough.md)
 
-## Architecture
+---
+
+## Architecture Overview
 
 ```
 TMS Sandbox (poll 50/page + webhook, 30 rpm, flaky 5xx)
@@ -23,55 +25,38 @@ Idempotent TMS Write-Back (Idempotency-Key + read-after-timeout recovery)
         │
         ├──► Ops Console, WhatsApp Chat Simulator, Eval Report,
         │    Brand Config Editor, Pincode Checker & Voice Escalation Queue (/)
-        └──► Automated Eval Hooks (/api/eval/conversations...)
+        └──► Automated Eval Hooks (/api/eval/conversations*)
 ```
 
-## 5-Day Build Log (All 5 Milestones Complete)
+See [ARCHITECTURE.md](ARCHITECTURE.md) for Mermaid system & sequence diagrams, full SQLite data model, and engineering trade-offs.
 
-- [x] **Day 1 (`f0fa548`):** Discovery note, brand config defaults, SQLite schema, M6 safety guardrails, M2 resilient TMS client, NDR poller/webhook ingester, unit tests.
-- [x] **Day 2 (`2faafb1`):** Multilingual conversation agent (EN/Hinglish/HI/TA), IST Sunday-aware dates, orchestrator + timeline, FastAPI eval hooks, 300-conversation eval harness (**300/300 = 100.0%**, **₹1.57/rescued**), live TMS sandbox verification.
-- [x] **Day 3 (`10dfa40`):** WhatsApp-style customer chat simulator & Ops Console UI (live metrics bar, filters, PII-mask toggle, 1-click human takeover & ops reply, single-reminder escalation, timeline with idempotency badges).
-- [x] **Day 4 (`a186547`):** Eval report dashboard (`GET /api/eval/report`), persistent per-brand config editor (`PUT /api/brands/{brand}` enforced live), bonus **pincode serviceability checker** UI, bonus **outbound voice-call escalation queue & simulator**.
-- [x] **Day 5:** `Dockerfile`, `render.yaml`, `Procfile`, chaos/idempotency/concurrency/PII E2E test suite, walkthrough & Week-1 rollout guide.
+---
 
-## Evaluation Results (300 Sample Conversations)
-
-| Metric | Result | Target |
-|---|---|---|
-| **Outcome accuracy** | **300 / 300 (100.0%)** | High accuracy |
-| **By language** | EN `94/94` · Hinglish `88/88` · HI `69/69` · TA `49/49` | Multilingual |
-| **By action** | `reattempt` 97/97 · `address_update` 55/55 · `prepaid` 31/31 · `rto` 26/26 · `no_reply` 21/21 · `close_politely` 20/20 · `redirect` 18/18 · `no_promise` 17/17 · `opt_out` 15/15 | All edge cases |
-| **Est. cost / rescued shipment** | **₹1.57** | **< ₹10** |
-| **Banned promise violations** | **0** | **0** |
-
-## Automated Eval Hooks (Enabled via `ENABLE_EVAL_HOOKS=true`)
-
-| Endpoint | Request | Response |
-|---|---|---|
-| `POST /api/eval/conversations` | `{"awb", "tms_api_key"}` | `{"conversation_id", "messages": [{"text"}]}` |
-| `POST /api/eval/conversations/{id}/messages` | `{"text"}` | `{"messages": [{"text"}]}` |
-
-Returns `404` when `ENABLE_EVAL_HOOKS` is false.
-
-## Local Quickstart
+## Local Setup
 
 ```bash
+# 1. Clone and create virtual environment
+git clone https://github.com/saroj2006/dellivery-ndr-rescue.git
+cd dellivery-ndr-rescue
 python -m venv .venv
-# Windows: .venv\Scripts\Activate.ps1  |  Linux/macOS: source .venv/bin/activate
+# Windows PowerShell: .venv\Scripts\Activate.ps1
+# Linux / macOS:      source .venv/bin/activate
+
+# 2. Install dependencies
 pip install -r backend/requirements.txt
 
-# Run tests (unit + integration + chaos/idempotency E2E)
+# 3. Configure environment
+cp .env.example .env
+
+# 4. Run full test suite (42 unit, integration, chaos & safety tests)
 pytest -c backend/pyproject.toml -v
 
-# Run 300-conversation eval harness
-python backend/eval/run_eval.py --dataset /path/to/sample_conversations.jsonl --output backend/eval/latest_report.json
-
-# Start API + Ops Console UI at http://localhost:8000
+# 5. Start API + Ops Console UI at http://localhost:8000
 cd backend
 uvicorn app.main:app --reload --port 8000
 ```
 
-## Deploy (Docker / Render / Railway)
+### Deploy with Docker / Render
 
 ```bash
 docker build -t dellivery-ndr-rescue .
@@ -81,15 +66,94 @@ docker run -p 8000:8000 \
   dellivery-ndr-rescue
 ```
 
-Or deploy directly via [render.yaml](render.yaml) (`ENABLE_EVAL_HOOKS=true` preconfigured, health check at `/health`).
+One-click Render manifest: [render.yaml](render.yaml) (health check at `/health`, `ENABLE_EVAL_HOOKS=true` preconfigured).
 
-## Environment Variables
+---
 
-Copy `.env.example` to `.env`:
+## Environment Variables (`.env.example`)
 
-- `TMS_BASE_URL` — default `https://d2fx6o52qv8n2b.cloudfront.net`
-- `TMS_API_KEY` — optional default tenant key (eval hooks use the per-request key)
-- `ENABLE_EVAL_HOOKS` — set `true` to enable `/api/eval/conversations*`
-- `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` — optional PII-masked OpenAI-compatible LLM fallback
-- `DATABASE_URL` — default `sqlite:///./app.db`
-- `WHATSAPP_MSG_COST_INR` — default `0.35`
+| Variable | Default | Purpose |
+|---|---|---|
+| `TMS_BASE_URL` | `https://d2fx6o52qv8n2b.cloudfront.net` | Hosted mock TMS sandbox base URL |
+| `TMS_API_KEY` | *(empty)* | Optional default tenant key; eval hooks always use the per-request `tms_api_key` |
+| `TMS_RATE_LIMIT_PER_MIN` | `28` | Client-side sliding-window cap (under TMS 30 rpm limit) |
+| `TMS_MAX_RETRIES` | `3` | Retry count on 5xx, 429, or transport timeouts |
+| `TMS_TIMEOUT_SECONDS` | `8.0` | Per-request timeout (kept fast so recovery completes inside evaluator timeouts) |
+| `ENABLE_EVAL_HOOKS` | `false` | Set `true` to enable `/api/eval/conversations*` (returns `404` when `false`) |
+| `DATABASE_URL` | `sqlite:///./app.db` | SQLite WAL database path |
+| `LLM_API_KEY` | *(empty)* | Optional OpenAI-compatible API key for PII-masked fallback on unclear messages |
+| `LLM_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible base URL |
+| `LLM_MODEL` | `gpt-4o-mini` | Model used when `LLM_API_KEY` is configured |
+| `WHATSAPP_MSG_COST_INR` | `0.35` | Per-message cost assumption used in `₹ / rescued` metrics |
+| `OPS_SUPPORT_PHONE` | `1800-102-3355` | Support number shown on polite abuse close & escalation handoff |
+
+---
+
+## Test Logins & Demo Access
+
+- **Ops Console & WhatsApp Chat UI (`/`):** **No login required** for this 5-day pilot (no hardcoded credentials). Open the app and click:
+  1. **`Seed Demo`** — loads 5 realistic NDR shipments across all 5 failure reasons & 4 languages (EN, Hinglish, HI, TA) in local demo mode.
+  2. **`Connect TMS`** — optionally provisions a live TMS sandbox tenant key in memory (`POST /v1/sandbox/tenants`) so **`Sync NDRs`**, **`+ New NDR`**, and **`Pincode Checker`** talk directly to the live TMS sandbox.
+- **Automated eval harness:** pass any fresh sandbox tenant key directly in `POST /api/eval/conversations`. To generate a sandbox key manually:
+  ```bash
+  curl -X POST https://d2fx6o52qv8n2b.cloudfront.net/v1/sandbox/tenants \
+    -H "Content-Type: application/json" \
+    -d '{"name":"eval-test"}'
+  ```
+
+---
+
+## Feature Status
+
+| Area | Requirement | Status | Notes |
+|---|---|---|---|
+| **M1** | Discovery note (`docs/discovery.md`, ≤ 2 pages) | Done | 88 lines / 1,190 words grounded in 2,000-event pilot feed |
+| **M2** | Resilient TMS client (retries, 429, 30 rpm limit, pagination, idempotency) | Done | Live-verified `Idempotency-Key` dedupe & `PREPAID_PENDING` recovery |
+| **M3** | Multilingual agent (EN/Hinglish/HI/TA, structured outcome, confirm back, 1 reminder, abuse close) | Done | Multi-turn day/slot merging, live pincode check, optional LLM fallback |
+| **M4** | TMS write-back + full per-shipment timeline | Done | Verified all 5 write types (`reattempt`, `address`, `payment-mode`, `rto`, `opt-out`) |
+| **M5** | Ops console (filters, chat view, human takeover, metrics) | Done | Plus PII-mask toggle, reminder trigger & WhatsApp Chat Simulator |
+| **M6** | Safety (PII masking, no discount/refund promises, `STOP` opt-out) | Done | Masked in LLM prompts, `masked_text`, `ndrs`, and `timeline_events` |
+| **G1** | 300-conversation eval harness + ₹ cost per rescued shipment | Done | **300/300 (100.0%)**, **₹1.57 / rescued**, **0** promise violations |
+| **G2** | Config per brand (tone, allowed actions, languages) | Done | Editable UI (`PUT /api/brands/{brand}`), SQLite-persisted, enforced live |
+| **Bonus** | Outbound voice escalation queue & simulator | Done | Auto-queued after 1 unanswered reminder; EN/Hinglish/HI/TA scripts |
+| **Bonus** | Pincode serviceability checker UI & API | Done | Uses live TMS `/v1/pincodes/{pin}` when connected, format check in demo |
+| **Bonus** | Replies in Hindi (Devanagari) & Tamil script | Done | HI `69/69 (100%)`, TA `49/49 (100%)` |
+
+---
+
+## Required Eval Hooks (Exact Contract)
+
+Enabled via `ENABLE_EVAL_HOOKS=true` (returns `404` otherwise):
+
+| Method & Path | Request JSON | Response JSON |
+|---|---|---|
+| `POST /api/eval/conversations` | `{"awb", "tms_api_key"}` | `{"conversation_id", "messages": [{"text"}]}` |
+| `POST /api/eval/conversations/{id}/messages` | `{"text"}` | `{"messages": [{"text"}]}` |
+
+---
+
+## Evaluation Harness Results (300 Sample Conversations)
+
+Run locally (supplying the pilot pack's `sample_conversations.jsonl`):
+
+```bash
+python backend/eval/run_eval.py --dataset /path/to/sample_conversations.jsonl --output backend/eval/latest_report.json
+```
+
+| Metric | Result | Target |
+|---|---|---|
+| Outcome accuracy | **300 / 300 (100.0%)** | High accuracy |
+| Languages | EN `94/94` · Hinglish `88/88` · HI `69/69` · TA `49/49` | Multilingual |
+| Actions | `reattempt` 97/97 · `address_update` 55/55 · `prepaid` 31/31 · `rto` 26/26 · `no_reply` 21/21 · `close_politely` 20/20 · `redirect` 18/18 · `no_promise` 17/17 · `opt_out` 15/15 | All edge cases |
+| Est. cost / rescued shipment | **₹1.57** | **< ₹10** |
+| Banned promise violations | **0** | **0** |
+
+---
+
+## AI Usage Log
+
+| Stage | How AI Was Used | Safeguards & Human Verification |
+|---|---|---|
+| **Development** | Built with **Antigravity (Google DeepMind)** as an AI coding pair-programmer to scaffold FastAPI routes, SQLite schema, multilingual templates, unit/chaos tests, and the zero-build Ops Console UI. | Every module verified with `pytest` (**42/42 passing**), `node --check`, browser walkthrough (`0` console errors), and live writes against the hosted TMS sandbox. |
+| **Runtime Agent** | Uses a **deterministic multilingual NLU engine** as primary parser (₹0 LLM cost, zero hallucinations), with an **optional** OpenAI-compatible LLM fallback (`LLM_API_KEY`) invoked only on unclear intents. | All outbound LLM prompts pass through `safety.mask_pii()` (phones, emails, street addresses stripped) before leaving the process; all replies pass through `enforce_safe_reply()` to block unauthorized refund/discount/free-delivery promises. |
+| **Dataset & Secrets** | Raw pilot pack files (`ndr_events.jsonl`, `sample_conversations.jsonl`) and `.env` are excluded via `.gitignore`. | Git history scanned for API key patterns (`tms_`, `sk-`, `AIza`, `ghp_`, `AKIA`) — **0 secrets committed**. |
