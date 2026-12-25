@@ -35,9 +35,9 @@ _PROMISE_CLAIM_RE = re.compile(
 _OPT_OUT_RE = re.compile(
     r"(?:"
     r"^\s*stop\s*[.!]*\s*$"
-    r"|\bstop\b.*(?:messag|bhejna|send|sms|whatsapp|call|band|mat)"
-    r"|\b(?:unsubscribe|opt\s*out|do\s+not\s+message|don'?t\s+message|never\s+message)\b"
-    r"|\b(?:message|sms)\s+band\s+karo\b"
+    r"|\bstop\b.*(?:messag|msg|bhejna|send|sms|whatsapp|call|contact|band|mat)"
+    r"|\b(?:unsubscribe|opt\s*out|do\s+not\s+(?:message|contact)|don'?t\s+(?:message|msg|contact)|never\s+message)\b"
+    r"|\b(?:message|sms|msg)\s+(?:band\s+karo|mat\s+bhej\w*)\b"
     r"|रुकिए|मैसेज\s*बंद|बंद\s*करो|संदेश\s*बंद"
     r"|நிறுத்து|மெசேஜ்\s*வேண்டாம்"
     r")",

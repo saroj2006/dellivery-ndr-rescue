@@ -237,3 +237,76 @@ def test_hidden_multilingual_paraphrases():
     )
     assert r3.detected_action == "no_promise"
     assert r3.execute_action is None
+
+
+def test_multiturn_day_then_slot_merges_cleanly():
+    agent = NDRConversationAgent(Settings(llm_api_key=""))
+    pin_ok = lambda p: {"pincode": p, "valid": True, "serviceable": True}
+
+    conv = {"awb": "MT1", "reason_code": "CUSTOMER_NOT_REACHABLE", "language": "en", "state": "awaiting_customer", "pending_action_json": None}
+    r1 = agent.handle_customer_turn(text="Tomorrow", conversation=conv, check_pincode_fn=pin_ok)
+    assert r1.detected_action == "need_slot"
+
+    conv["state"] = r1.next_state
+    conv["pending_action_json"] = json.dumps(r1.pending_action)
+    r2 = agent.handle_customer_turn(text="evening please", conversation=conv, check_pincode_fn=pin_ok)
+    assert r2.next_state == "awaiting_confirmation"
+    assert r2.pending_action["payload"]["day_offset"] == 1
+    assert r2.pending_action["payload"]["slot"] == "evening"
+
+
+def test_prepaid_pending_lost_response_recovery_matches_live_tms():
+    db = Database(":memory:")
+    state = {
+        "awb": "DLV_PP_LIVE",
+        "status": "NDR",
+        "payment_mode": "COD",
+        "payment_link": None,
+        "timeline": [],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path.endswith("/payment-mode"):
+            state["payment_mode"] = "PREPAID_PENDING"
+            state["payment_link"] = "https://pay.dellivery.example/DLV_PP_LIVE"
+            state["timeline"].append({"event": "PAYMENT_LINK_SENT", "detail": state["payment_link"]})
+            raise httpx.ReadTimeout("dropped response after prepaid commit")
+        if request.method == "GET" and request.url.path == "/v1/shipments/DLV_PP_LIVE":
+            return httpx.Response(200, json=state)
+        return httpx.Response(404)
+
+    tms = TMSClient(
+        base_url="https://tms.test",
+        api_key="k",
+        db=db,
+        transport=httpx.MockTransport(handler),
+        sleep_fn=lambda _: None,
+        max_retries=2,
+    )
+    res = tms.switch_to_prepaid("DLV_PP_LIVE")
+    assert res.get("recovered") is True
+    assert res.get("payment_link") == "https://pay.dellivery.example/DLV_PP_LIVE"
+
+
+def test_address_line1_is_masked_in_timeline_payload():
+    db = Database(":memory:")
+    app = create_app(
+        settings=Settings(tms_api_key="", enable_eval_hooks=True, llm_api_key=""),
+        db=db,
+    )
+    client = TestClient(app)
+    client.post("/api/demo/seed")
+    cid = client.get("/api/conversations?search=DLVDEMO1002").json()["items"][0]["conversation_id"]
+    client.post(
+        f"/api/conversations/{cid}/messages",
+        json={"text": "The address is wrong. Flat 302, Shanti Apartments, Sector 21, near SBI ATM, pincode 560038"},
+    )
+    client.post(f"/api/conversations/{cid}/messages", json={"text": "Yes, correct"})
+    with db.connection() as conn:
+        row = conn.execute(
+            "SELECT payload_json FROM timeline_events WHERE awb='DLVDEMO1002' AND event_type='TMS_WRITE_SUCCEEDED'"
+        ).fetchone()
+    assert row is not None
+    assert "Flat 302" not in row["payload_json"]
+    assert "Shanti Apartments" not in row["payload_json"]
+    assert "[ADDRESS]" in row["payload_json"]

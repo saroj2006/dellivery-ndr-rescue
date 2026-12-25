@@ -86,11 +86,11 @@ def detect_language(text: str, current_lang: str = "en") -> str:
 # ── Multilingual intent extractors ────────────────────────────────────────────
 
 _YES_RE = re.compile(
-    r"^(?:yes,?\s*correct|yes,?\s*please|yes,?\s*confirm|yes,?\s*that'?s?\s*(?:right|correct)|"
+    r"^(?:yes,?\s*correct|yes,?\s*please|yes,?\s*confirm|yes,?\s*sure|yes,?\s*that'?s?\s*(?:right|correct)|ok,?\s*sure|ok,?\s*confirm|"
     r"yes|yeah|yep|yup|sure|ok|okay|correct|right|confirm|confirmed|go ahead|proceed|please do|"
-    r"haan|han|ha|haan,?\s*sahi(?:\s+hai)?|sahi\s+hai|theek\s+hai|thik\s+hai|ji|ji\s+haan|kar\s+do|kardo|"
-    r"हाँ|हा|हाँ,?\s*सही\s*है|सही\s*है|जी|ठीक\s*है|कर\s*दीजिए|"
-    r"ஆம்|ஆமா|ஆம்,?\s*சரி|சரி|சரிதான்|உறுதி)"
+    r"haan|haanji|han|ha|bilkul|haan,?\s*sahi(?:\s+hai)?|sahi\s+hai|theek\s+hai|thik\s+hai|ji|ji\s+haan|kar\s+do|kardo|"
+    r"हाँ|हा|हाँ\s*जी|जी\s*हाँ|हाँ,?\s*सही\s*है|सही\s*है|जी|ठीक\s*है|ठीक\s*है,?\s*कर\s*दो|कर\s*दीजिए|"
+    r"ஆம்|ஆமா|ஆமாம்|ஆம்,?\s*சரி|சரி|சரிதான்|உறுதி)"
     r"[.!\s,]*$",
     re.IGNORECASE,
 )
@@ -106,7 +106,7 @@ _NO_RE = re.compile(
 
 _PREPAID_RE = re.compile(
     r"(?:"
-    r"\b(?:online\s+pay|pay\s+online|prepaid|upi|gpay|phonepe|paytm|payment\s+link|upi\s+link|card\s+pay|net\s*banking)\b"
+    r"\b(?:online\s+pay\w*|pay\s+online|prepaid|upi|gpay|phonepe|paytm|payment\s+link|upi\s+link|pay\s+via\s+link|send\s+(?:the\s+|me\s+a\s+)?link|card\s+(?:pay|se)|net\s*banking)\b"
     r"|ऑनलाइन\s*भुगतान|ऑनलाइन\s*पे|यूपीआई|UPI|लिंक\s*भेज"
     r"|ஆன்லைனில்\s*செலுத்த|ஆன்லைன்|யுபிஐ|லிங்க்\s*அனுப்ப"
     r")",
@@ -765,9 +765,15 @@ class NDRConversationAgent:
                     pending_action=partial,
                 )
 
-        # 9. Re-attempt slot & date extraction
+        # 9. Re-attempt slot & date extraction (merges partial pending day/slot across turns!)
         day_offset = parse_day_offset(text)
         slot = parse_slot(text)
+        if pending and pending.get("action") == "reattempt":
+            prev_payload = pending.get("payload") or {}
+            if day_offset is None and slot is not None and prev_payload.get("day_offset") is not None:
+                day_offset = int(prev_payload["day_offset"])
+            elif slot is None and day_offset is not None and prev_payload.get("slot") is not None:
+                slot = prev_payload["slot"]
         if (day_offset is not None or slot is not None) and "reattempt" in brand_cfg.allowed_actions:
             # If only one of day/slot was given, politely ask for the missing piece
             if day_offset is None:

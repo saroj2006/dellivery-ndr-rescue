@@ -280,19 +280,23 @@ class Orchestrator:
 
         # Execute TMS write-back idempotently if confirmed / opt-out
         write_error: Optional[str] = None
+        write_resp: Optional[Dict[str, Any]] = None
         if result.execute_action:
             action = result.execute_action["action"]
             payload = result.execute_action.get("payload") or {}
+            audit_payload = dict(payload)
+            if action == "address_update" and audit_payload.get("line1"):
+                audit_payload["line1"] = mask_pii(str(audit_payload["line1"]), mask_address=True)
             if is_local_demo:
                 idem_key, _ = TMSClient.build_idempotency_key(conv["awb"], action, payload)
                 self.db.add_timeline_event(
                     awb=conv["awb"],
                     conversation_id=conversation_id,
                     event_type="TMS_WRITE_SUCCEEDED",
-                    detail=f"[DEMO] {action} recorded locally (key={idem_key})",
+                    detail=f"[DEMO] {action} recorded locally",
                     payload={
                         "action": action,
-                        "payload": payload,
+                        "payload": audit_payload,
                         "idempotency_key": idem_key,
                         "demo_mode": True,
                     },
@@ -302,7 +306,7 @@ class Orchestrator:
             else:
                 try:
                     assert tms is not None
-                    self._execute_tms_write(tms, conv["awb"], conversation_id, action, payload)
+                    write_resp = self._execute_tms_write(tms, conv["awb"], conversation_id, action, payload)
                     if action == "opt_out":
                         self.db.record_opt_out(conv["awb"])
                 except TMSError as exc:
@@ -361,6 +365,14 @@ class Orchestrator:
                 f"We noted your request for order {conv['awb']}, but our transport system is temporarily unavailable. "
                 "Our operations team has been alerted to complete this shortly."
             ]
+        elif (
+            write_resp
+            and result.execute_action
+            and result.execute_action.get("action") == "prepaid"
+            and write_resp.get("payment_link")
+            and replies
+        ):
+            replies[-1] = f"{replies[-1]} Payment link: {write_resp['payment_link']}"
 
         for r in replies:
             self._save_message(
@@ -421,18 +433,23 @@ class Orchestrator:
         else:
             raise ValueError(f"Unsupported TMS action: {action}")
 
+        audit_payload = dict(payload)
+        if action == "address_update" and audit_payload.get("line1"):
+            audit_payload["line1"] = mask_pii(str(audit_payload["line1"]), mask_address=True)
+        flags = []
+        if resp.get("_idempotent_replay"):
+            flags.append("replayed")
+        if resp.get("recovered"):
+            flags.append("recovered")
+        flag_str = f" ({', '.join(flags)})" if flags else ""
         self.db.add_timeline_event(
             awb=awb,
             conversation_id=conversation_id,
             event_type="TMS_WRITE_SUCCEEDED",
-            detail=(
-                f"{action} succeeded "
-                f"(key={resp.get('_idempotency_key')}, replay={bool(resp.get('_idempotent_replay'))}, "
-                f"recovered={bool(resp.get('recovered'))})"
-            ),
+            detail=f"{action} succeeded{flag_str}",
             payload={
                 "action": action,
-                "payload": payload,
+                "payload": audit_payload,
                 "idempotency_key": resp.get("_idempotency_key"),
                 "replayed": bool(resp.get("_idempotent_replay")),
                 "recovered": bool(resp.get("recovered")),

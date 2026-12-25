@@ -36,10 +36,10 @@ class TMSClient:
         api_key: str,
         db: Optional[Database] = None,
         rate_limit_per_min: int = 28,
-        max_retries: int = 5,
-        timeout_seconds: float = 12.0,
+        max_retries: int = 3,
+        timeout_seconds: float = 8.0,
         base_backoff_seconds: float = 0.25,
-        max_backoff_seconds: float = 8.0,
+        max_backoff_seconds: float = 3.0,
         pincode_cache_ttl: float = 3600.0,
         transport: Optional[httpx.BaseTransport] = None,
         sleep_fn: Callable[[float], None] = time.sleep,
@@ -270,6 +270,7 @@ class TMSClient:
             return None
 
         timeline = shipment.get("timeline") or []
+        events_upper = {str(ev.get("event", "")).upper() for ev in timeline}
         if action == "reattempt":
             nxt = shipment.get("next_attempt") or {}
             if nxt.get("date") == payload.get("date") and nxt.get("slot") == payload.get("slot"):
@@ -283,15 +284,25 @@ class TMSClient:
             ):
                 return {"recovered": True, "shipment": shipment}
         elif action == "prepaid":
-            if str(shipment.get("payment_mode", "")).lower() == "prepaid":
-                return {"recovered": True, "shipment": shipment}
+            # Live TMS sets payment_mode="PREPAID_PENDING" and appends PAYMENT_LINK_SENT
+            if (
+                "prepaid" in str(shipment.get("payment_mode", "")).lower()
+                or "PAYMENT_LINK_SENT" in events_upper
+            ):
+                return {
+                    "recovered": True,
+                    "payment_link": shipment.get("payment_link"),
+                    "shipment": shipment,
+                }
         elif action == "rto":
-            if "rto" in str(shipment.get("status", "")).lower() or any(
-                "rto" in str(ev.get("event", "")).lower() for ev in timeline
+            if (
+                "rto" in str(shipment.get("status", "")).lower()
+                or "RTO_CONFIRMED" in events_upper
+                or any("RTO" in ev for ev in events_upper)
             ):
                 return {"recovered": True, "shipment": shipment}
         elif action == "opt_out":
-            if shipment.get("opted_out") is True:
+            if shipment.get("opted_out") is True or "CUSTOMER_OPTED_OUT" in events_upper:
                 return {"recovered": True, "shipment": shipment}
         return None
 

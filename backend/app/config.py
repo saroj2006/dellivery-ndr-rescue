@@ -23,10 +23,10 @@ class Settings:
         default_factory=lambda: int(os.getenv("TMS_RATE_LIMIT_PER_MIN", "28"))
     )
     tms_max_retries: int = field(
-        default_factory=lambda: int(os.getenv("TMS_MAX_RETRIES", "5"))
+        default_factory=lambda: int(os.getenv("TMS_MAX_RETRIES", "3"))
     )
     tms_timeout_seconds: float = field(
-        default_factory=lambda: float(os.getenv("TMS_TIMEOUT_SECONDS", "12.0"))
+        default_factory=lambda: float(os.getenv("TMS_TIMEOUT_SECONDS", "8.0"))
     )
     database_url: str = field(
         default_factory=lambda: os.getenv("DATABASE_URL", "sqlite:///./app.db")
